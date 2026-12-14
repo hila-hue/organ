@@ -136,6 +136,13 @@ code{background:var(--soft);padding:1px 6px;border-radius:6px;direction:ltr;disp
 .k.kid.t.w{background:var(--kc)}
 @media(prefers-reduced-motion:no-preference){.k.kid.t{animation:pulse 1s ease-in-out infinite alternate}@keyframes pulse{to{filter:brightness(1.15)}}}
 .parent{background:var(--soft);border-radius:14px;padding:12px;margin-top:12px;font-size:16px}
+.diag{margin-bottom:16px}.diag h2{margin:0 0 6px;font-size:22px}
+.bars{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:4px;align-items:end;height:150px;direction:rtl;margin:10px 0 4px}
+.bars div{display:flex;flex-direction:column;justify-content:flex-end;height:100%;text-align:center}
+.bars i{display:block;background:var(--line);border-radius:6px 6px 0 0;min-height:3px}
+.bars i.on{background:var(--ok)}.bars span{font-size:13px;margin-top:4px;white-space:nowrap;overflow:hidden}
+.dnow{font-size:19px;font-weight:500;margin:8px 0}
+textarea#dText{min-height:90px;font-size:13px}
 @media(max-width:600px){.sub{display:none}.bigc{font-size:88px}.bigc.hn{font-size:52px}.tcard{min-height:220px}}
 @media(max-height:520px) and (orientation:landscape){header{padding-block:6px}.top{flex-wrap:nowrap}h1{font-size:24px}.status{margin-top:2px;font-size:15px}main{padding-top:8px}.tabs{margin-bottom:8px}.tabs button{min-height:40px;padding-block:4px}
 .stage{grid-template-columns:minmax(0,1fr);grid-template-areas:"t" "k" "p";gap:10px}
@@ -159,6 +166,7 @@ code{background:var(--soft);padding:1px 6px;border-radius:6px;direction:ltr;disp
    <div class="meter" title="כמה חזק המיקרופון שומע"><i id="meter"></i></div>
    <label for="sens">רגישות <input type="range" id="sens" min="1" max="10" step="1"></label>
    <button class="hb" id="bCalib">כיול מחדש</button>
+   <button class="hb" id="bDiag">מה התוכנה שומעת?</button>
   </div>
  </div>
 </header>
@@ -172,6 +180,22 @@ code{background:var(--soft);padding:1px 6px;border-radius:6px;direction:ltr;disp
    <li>לוחצים על הכפתור כאן למטה, מאשרים מיקרופון ושומרים על שקט שנייה וחצי.</li>
   </ol>
   <button id="wGo">הבנתי, בואי נתחיל</button>
+ </section>
+
+ <section class="card diag" id="diag" hidden>
+  <h2>מה התוכנה שומעת עכשיו</h2>
+  <p class="hint">נגני אקורד והחזיקי אותו. כל עמודה היא תו. עמודה ירוקה היא תו שהתוכנה שומעת בבירור.</p>
+  <div class="bars" id="dBars"></div>
+  <p id="dNow" class="dnow"></p>
+  <div class="row">
+   <button class="pri" id="dRec">בדיקה לשליחה</button>
+   <button id="dClose">סגירה</button>
+  </div>
+  <div id="dOut" hidden>
+   <p id="dMsg"></p>
+   <textarea id="dText" readonly dir="ltr" rows="4"></textarea>
+   <div class="row"><button class="pri" id="dCopy">העתקה</button></div>
+  </div>
  </section>
 
  <div class="tabs" role="tablist">
@@ -407,7 +431,7 @@ function onMidi(e){
 }
 
 /* ---------- input: microphone ---------- */
-const mic={on:false,an:null,buf:null,floor:null,calibUntil:0,chroma:new Float32Array(12),pcs:new Set(),best:null,level:0,last:0,hist:[],onset:0};
+const mic={on:false,an:null,buf:null,floor:null,calibUntil:0,chroma:new Float32Array(12),pcs:new Set(),best:null,level:0,last:0,hist:[],onset:0,db:new Float32Array(128),strong:new Set()};
 let wake=null;
 async function keepAwake(){try{if(navigator.wakeLock&&document.visibilityState==='visible')wake=await navigator.wakeLock.request('screen')}catch(e){}}
 document.addEventListener('visibilitychange',()=>{if(mic.on&&document.visibilityState==='visible'){keepAwake();if(ctx&&ctx.state!=='running')ctx.resume()}});
@@ -423,30 +447,31 @@ async function startMic(){
  }catch(e){setMsg('לא הצלחתי לפתוח את המיקרופון. בדקי שאישרת גישה למיקרופון. בינתיים אפשר לתרגל בלחיצות על המקלדת במסך.')}
 }
 function calibrate(){mic.floor=new Float32Array(128);mic.calibUntil=performance.now()+1500;updStatus()}
-const HARM=[[12,.5],[19,.35],[24,.25],[28,.15],[31,.12],[36,.1]];
+const HARM=[[12,.45],[19,.35],[24,.3],[28,.25],[31,.2],[34,.15],[36,.15]];
 const TQ=['','m','7','m7','dim','sus4','maj7','sus2'];
-let sens=+ls('sens',5);
+let sens=+ls('sens2',7);
 function analyze(now){
  if(now-mic.last<45)return;mic.last=now;
  mic.an.getFloatFrequencyData(mic.buf);
  const hz=ctx.sampleRate/mic.an.fftSize,e=new Float32Array(128);
  for(let m=40;m<=96;m++){const c=440*2**((m-69)/12)/hz;let mx=-300;
   for(let i=Math.floor(c*0.986);i<=Math.ceil(c*1.014);i++)if(mic.buf[i]>mx)mx=mic.buf[i];
-  e[m]=10**(mx/20)}
+  e[m]=10**(mx/20);mic.db[m]=mx}
  if(now<mic.calibUntil){for(let m=40;m<=96;m++)mic.floor[m]=Math.max(mic.floor[m],e[m]);mic.pcs=new Set();mic.level=0;return}
  if(mic.calibUntil){mic.calibUntil=0;updStatus()}
- const k=1+(10-sens)*0.6;
- for(let m=40;m<=96;m++)e[m]=Math.max(0,e[m]-mic.floor[m]*k);
+ const k=1.2+(10-sens)*0.45,pk=new Float32Array(128);
+ for(let m=40;m<=96;m++)pk[m]=(e[m]>=e[m-1]&&e[m]>=e[m+1])?1:0;
+ for(let m=40;m<=96;m++)e[m]=pk[m]?Math.max(0,e[m]-mic.floor[m]*k):0;
  for(let m=40;m<=96;m++)if(e[m]>0)for(const [h,w] of HARM)if(m+h<128)e[m+h]=Math.max(0,e[m+h]-e[m]*w);
  const ch=new Float32Array(12);let tot=0;
- for(let m=40;m<=96;m++){ch[m%12]+=e[m];tot+=e[m]}
+ for(let m=40;m<=96;m++){ch[m%12]+=Math.sqrt(e[m]);tot+=e[m]}
  if(tot<=1e-7)mic.chroma.fill(0);else for(let i=0;i<12;i++)mic.chroma[i]=mic.chroma[i]*0.45+ch[i]*0.55;
  const lo=mic.hist.length?Math.min(...mic.hist):0;if(tot>1e-6&&tot>lo*1.6+1e-6&&now>=muteUntil)mic.onset=now;
  mic.hist.push(tot);if(mic.hist.length>7)mic.hist.shift();
  const mx=Math.max(...mic.chroma),sum=mic.chroma.reduce((a,b)=>a+b,0);
  mic.level=Math.min(1,Math.max(0,(Math.log10(tot+1e-9)+5)/3.5));
  if(now<muteUntil||mx<=0||mx/sum<0.13){mic.pcs=new Set();mic.best=null;return}
- mic.pcs=new Set();for(let i=0;i<12;i++)if(mic.chroma[i]>=0.3*mx)mic.pcs.add(i);
+ mic.pcs=new Set();mic.strong=new Set();for(let i=0;i<12;i++){if(mic.chroma[i]>=0.16*mx)mic.pcs.add(i);if(mic.chroma[i]>=0.42*mx)mic.strong.add(i)}
  let nn=0;for(let i=0;i<12;i++)nn+=mic.chroma[i]**2;nn=Math.sqrt(nn);
  let best=null,bs=-1;
  for(let r=0;r<12;r++)for(const q of TQ){const p=Q[q][0];let s=0;for(const i of p)s+=mic.chroma[(r+i)%12];
@@ -528,9 +553,9 @@ function judge(ch){
  if(held.size){played=new Set([...held].map(m=>m%12));src='keys'}
  else if(mic.on&&mic.pcs.size){played=mic.pcs;src='mic'}
  else return {state:'idle',held,allow};
- const missing=[...need].filter(p=>!played.has(p)),extra=[...played].filter(p=>!allow.has(p));
+ const missing=[...need].filter(p=>!played.has(p)),extra=[...(src==='mic'?mic.strong:played)].filter(p=>!allow.has(p));
  let ok=!missing.length&&!extra.length;
- if(src==='mic'&&!missing.length&&extra.length<=1&&mic.best===ch.key)ok=true;
+ if(src==='mic'&&((!missing.length&&(extra.length<=1||mic.best===ch.key))||(mic.best===ch.key&&missing.length<=1&&played.has(ch.root))))ok=true;
  return {state:ok?'ok':'try',missing,extra,played,src,held,allow};
 }
 let fbSig='';
@@ -559,7 +584,7 @@ function renderFb(r){
 function tick(){
  const now=performance.now();
  if(mic.on&&ctx)analyze(now);
- $('meter').style.width=Math.round(mic.level*100)+'%';
+ $('meter').style.width=Math.round(mic.level*100)+'%';diagTick(now);
  if(PA.on){paTick(now);requestAnimationFrame(tick);return}
  const ch=S.target;let r={state:'idle',held:new Set([...midiHeld,...virt]),allow:null};
  if(ch&&S.mode==='song'&&S.along)r=judge(ch);
@@ -567,8 +592,8 @@ function tick(){
   r=judge(ch);
   if(lastOn>S.advAt||mic.onset>S.advAt+150)S.armed=true;
   if(r.state==='idle'||(r.state==='try'&&ch.key!==S.prevKey)){S.armed=true}
-  if(r.state!=='ok')S.okSince=0;
-  else if(S.armed){S.okSince||=now;if(now-S.okSince>=(r.src==='mic'?300:90))success(now)}
+  if(r.state!=='ok'){if(!S.badSince)S.badSince=now;if(r.state==='idle'||r.src!=='mic'||now-S.badSince>160)S.okSince=0}
+  else{S.badSince=0;if(S.armed){S.okSince||=now;if(now-S.okSince>=(r.src==='mic'?220:90))success(now)}}
  }
  if(!S.busy)renderFb(r);
  paintHeld(r.held,ch?(r.allow||new Set([...ch.pcs,ch.bass])):null);
@@ -910,7 +935,42 @@ $('tabL').onclick=()=>setMode('learn');$('tabR').onclick=()=>setMode('review');$
 $('bMidi').onclick=()=>{ensureCtx();startMidi()};
 $('bMic').onclick=()=>{if(mic.on)calibrate();else startMic()};
 $('bCalib').onclick=calibrate;
-$('sens').value=sens;$('sens').oninput=()=>{sens=+$('sens').value;ss('sens',sens)};
+/* ---------- listening check ---------- */
+let diagOn=false,rec=null;
+$('dBars').innerHTML=HS.map(n=>`<div><i></i><span>${n}</span></div>`).join('');
+const bars=[...$('dBars').querySelectorAll('i')];
+function diagTick(now){
+ if(!diagOn)return;
+ const c=mic.chroma,mx=Math.max(...c)||1;
+ bars.forEach((b,i)=>{b.style.height=Math.round(c[i]/mx*100)+'%';b.classList.toggle('on',mic.pcs.has(i))});
+ const id=mic.pcs.size?identify(mic.pcs):null,bk=mic.best?mic.best.split('|'):null;
+ const t=!mic.on?'המיקרופון עוד לא פועל. לחצי "התחילי להקשיב".':!mic.pcs.size?'שקט. לא שומעת תווים כרגע.':
+  'שומעת: '+[...mic.pcs].map(p=>HS[p]).join(', ')+(bk?' · הכי דומה ל: '+snn(N[+bk[0]]+bk[1]):'');
+ if($('dNow').textContent!==t)$('dNow').textContent=t;
+ if(rec){
+  if(now<rec.end){rec.n++;for(let i=0;i<12;i++)rec.c[i]+=mic.chroma[i]/mx;if(mic.best)rec.best[mic.best]=(rec.best[mic.best]||0)+1;
+   for(let m=40;m<=96;m++)rec.pk[m]=Math.max(rec.pk[m],mic.db[m]);
+   $('dRec').textContent='מקשיבה… '+Math.ceil((rec.end-now)/1000);}
+  else{
+   const fl=[],pk=[];for(let m=40;m<=96;m++){fl.push(Math.round(20*Math.log10(mic.floor?.[m]||1e-9)));pk.push(Math.round(rec.pk[m]))}
+   const rep={v:1,target:S.target?S.target.name:'',sr:ctx?ctx.sampleRate:0,sens,n:rec.n,
+    chroma:rec.c.map(x=>Math.round(x/Math.max(rec.n,1)*99)),best:rec.best,floor:fl,peak:pk,dev:/iPhone|iPad/.test(navigator.userAgent)?'ios':/Android/.test(navigator.userAgent)?'android':'other'};
+   rec=null;$('dRec').textContent='בדיקה לשליחה';$('dOut').hidden=false;
+   $('dMsg').textContent='הבדיקה מוכנה. לחצי "העתקה", ואז הדביקי את זה בשיחה עם קלוד.';
+   $('dText').value=JSON.stringify(rep);
+  }
+ }
+}
+$('bDiag').onclick=()=>{diagOn=true;$('diag').hidden=false;$('diag').scrollIntoView({block:'start',behavior:'smooth'})};
+$('dClose').onclick=()=>{diagOn=false;rec=null;$('diag').hidden=true};
+$('dRec').onclick=()=>{
+ if(!mic.on){$('dNow').textContent='קודם לחצי "התחילי להקשיב" למעלה.';return}
+ $('dOut').hidden=true;
+ rec={end:performance.now()+5000,n:0,c:new Array(12).fill(0),best:{},pk:new Array(128).fill(-200)};
+ $('dNow').textContent='נגני עכשיו את האקורד שמופיע במסך, '+(S.target?sn(S.target):'דו מז׳ור')+', והחזיקי 5 שניות.';
+};
+$('dCopy').onclick=async()=>{const t=$('dText');try{await navigator.clipboard.writeText(t.value);$('dMsg').textContent='הועתק! עכשיו הדביקי את זה בשיחה עם קלוד.'}catch(e){t.focus();t.select();$('dMsg').textContent='סמני את הטקסט, העתיקי אותו והדביקי בשיחה עם קלוד.'}};
+$('sens').value=sens;$('sens').oninput=()=>{sens=+$('sens').value;ss('sens2',sens)};
 if(ls('welcomed','0')!=='1')$('welcome').hidden=false;
 $('wGo').onclick=()=>{ss('welcomed','1');$('welcome').hidden=true;startMic()};
 
